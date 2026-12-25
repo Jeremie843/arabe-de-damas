@@ -1,0 +1,4 @@
+// Petit serveur local pour essayer l'app : node outils/serveur.mjs → http://localhost:4317
+import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path';
+const T = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.webmanifest': 'application/manifest+json' }, base = process.cwd();
+http.createServer((q, r) => { const f = path.join(base, decodeURIComponent(new URL(q.url, 'http://x').pathname).replace(/\/$/, '/index.html')); if (!f.startsWith(base + path.sep) || !fs.existsSync(f) || !fs.statSync(f).isFile()) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'Content-Type': (T[path.extname(f)] || 'application/octet-stream') + ';charset=utf-8', 'Cache-Control': 'no-store' }); fs.createReadStream(f).pipe(r); }).listen(4317, '127.0.0.1', () => console.log('http://localhost:4317'));
