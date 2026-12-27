@@ -20,11 +20,33 @@ test('descendre après 2 erreurs, presque = demain, mot seul saute le 3', () => 
 });
 test('3, 5 ou 7 nouveautés', () => { const n = (j, t) => M.nbNouveautes([{ justes: j, total: t }]); assert.deepEqual([M.nbNouveautes([]), n(5, 10), n(6, 10), n(9, 10), n(10, 10)], [5, 3, 5, 5, 7]); });
 test('choix : une seule bonne réponse, options distinctes', () => {
-  for (const i of C.expressions) for (const nb of [2, 4]) for (let k = 0; k < 5; k++) {
-    const q = M.choix(C, i, nb, i.sem || 1); assert.equal(q.options.length, nb, i.id); assert.equal(q.options.filter(o => o.juste).length, 1);
+  for (const i of C.expressions) for (const mode of ['choix', 'sens', 'reponse']) for (const nb of [3, 4]) for (let k = 0; k < 3; k++) {
+    if (mode === 'reponse' && !i.rep) continue;
+    const q = M.choix(C, i, nb, i.sem || 1, { mode }); assert.equal(q.options.length, nb, i.id + mode); assert.equal(q.options.filter(o => o.juste).length, 1); assert.equal(q.reponse, mode === 'reponse');
     assert.equal(new Set(q.options.map(o => M.norm(o.pr))).size, nb, i.id);
-    if (!q.reponse) assert.equal(q.options.filter(o => M.norm(o.fr) === M.norm(i.fr)).length, 1, i.id);
+    if (!q.reponse) assert.equal(new Set(q.options.map(o => M.norm(o.fr))).size, nb, i.id);
   }
+});
+test('mot manquant : la phrase se recompose, un seul bon mot', () => {
+  for (const i of C.expressions.filter(M.peutTrouer)) for (let k = 0; k < 6; k++) { const t = M.trou(C, i, 4, i.sem || 1); assert.equal(t.avant + t.bon + t.apres, i.pr); assert.equal(t.options.length, 4); assert.equal(new Set(t.options.map(o => M.norm(o.pr))).size, 4); assert.deepEqual(t.options.filter(o => o.juste).map(o => o.pr), [t.bon]); }
+});
+test('nouveautés : 3 à 5 découvertes à la suite, jamais interrogées aussitôt', () => {
+  for (let k = 0; k < 400; k++) for (const p of [.5, .8, 1]) {
+    const e = { ...M.etatVide(), semaine: 1 + k % 8, historique: [{ justes: p * 10, total: 10 }] }; if (k % 2) for (const i of C.expressions.slice(0, 20)) e.items[i.id] = M.nouveauRec('2026-01-01');
+    const l = M.construire(C, e, '2026-01-01').file.filter(x => x.ph === 'nouveautes'); let suite = 0;
+    l.forEach((x, n) => { if (x.ex === 'decouvrir') { suite++; assert.ok(suite <= 5); } else { if (suite) assert.ok(suite >= 3); suite = 0; } if (x.ex === 'carte') assert.ok(!(l[n - 1].id === x.id) && !(l[n - 2]?.id === x.id && l[n - 2].ex === 'decouvrir'), 'trop tôt'); });
+    for (const x of l.filter(x => x.ids)) { assert.ok(x.ids.length >= 3 && x.ids.length <= 4); }
+  }
+});
+test('une erreur passée fait revenir le mot avant sa date, puis s’efface', () => {
+  const e = M.etatVide(), i = C.expressions.find(x => x.sem === 1), l = C.expressions.filter(x => x.sem === 1);
+  for (const x of l) e.items[x.id] = { ...M.nouveauRec('2026-01-01'), n: 4, du: '2026-03-01' };
+  assert.ok(!M.construire(C, e, '2026-01-02').file.some(x => x.ph === 'revision'));
+  e.items[i.id] = M.marquer(e.items[i.id], 'revoir'); assert.deepEqual(M.construire(C, e, '2026-01-02').file.filter(x => x.ph === 'revision').map(x => x.id), [i.id]);
+  for (const res of ['su', 'su']) e.items[i.id] = M.noter(e.items[i.id], i, res, 'a', '2026-01-02'); assert.equal(M.fragilite(e.items[i.id]), 0); assert.equal(e.items[i.id].du, '2026-03-01');
+});
+test('deux exercices de suite sur un mot sont de types différents', () => {
+  for (const i of C.expressions) for (const n of [1, 2]) { const a = M.exercice(i, { n, ok: 0, dx: 'x' }).ex; assert.notEqual(M.exercice(i, { n, ok: 0, dx: a }).ex, a); }
 });
 test('phrases : remettre dans l’ordre', () => {
   for (const i of C.expressions.filter(M.peutAssembler)) { const q = M.jetons(C, i, i.sem || 1); const plus = q.tous.length - q.bons.length; assert.ok(plus === 1 || plus === 2, i.id); assert.equal(M.verdictOrdre(q.bons, q.bons), 'su'); }
@@ -43,7 +65,7 @@ test('8 semaines simulées, une séance par jour, 85 % de réussite', () => {
     while (s.pos < s.file.length) {
       const q = s.file[s.pos];
       if (q.ex === 'decouvrir') { assert.ok(!e.items[q.id]); e.items[q.id] = M.nouveauRec(j, d); }
-      else if (!q.fin) { assert.ok(e.items[q.id], 'jamais testé avant d’être présenté'); const x = C.expressions.find(i => i.id === q.id); assert.ok(M.exercice(x, e.items[q.id], r).ex);
+      else if (!q.fin && !q.ids) { assert.ok(e.items[q.id], 'jamais testé avant d’être présenté'); const x = C.expressions.find(i => i.id === q.id); assert.ok(M.exercice(x, e.items[q.id], { r }).ex);
         const res = r() < .85 ? 'su' : 'revoir'; if (q.note) { e.items[q.id] = M.noter(e.items[q.id], x, res, s.id, j, d); if (!q.retour) { s.total++; if (res === 'su') s.justes++; } } if (res === 'revoir') M.repasser(s, q); }
       s.pos++;
     }

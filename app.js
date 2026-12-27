@@ -115,14 +115,14 @@ let filtre = { q: '', f: 'tous', theme: '' };
 const aVerifier = i => (i.averifier || i.corrige) && !(etat.verifies[i.id]?.on && etat.verifies[i.id].maj >= (etat.corrections[i.id]?.maj || 0));
 function listeLexique() {
   const q = M.norm(filtre.q);
-  const l = C.expressions.filter(i => (!filtre.theme || i.theme === filtre.theme) && (filtre.f === 'tous' || (filtre.f === 'favoris' ? etat.favoris[i.id]?.on : aVerifier(i)))
+  const l = C.expressions.filter(i => (!filtre.theme || i.theme === filtre.theme) && (filtre.f === 'tous' || (filtre.f === 'favoris' ? etat.favoris[i.id]?.on : filtre.f === 'renforcer' ? aRenforcer(i.id) : aVerifier(i)))
     && (!q || [i.pr, i.fComplet, i.fr, i.quand, i.ar, ...(i.rep || []).flatMap(r => [r.pr, r.fComplet, r.fr])].some(t => t && M.norm(t.replace(/[()]/g, ' ')).includes(q))));
   return `<p class="petit">${l.length} résultat${l.length > 1 ? 's' : ''}</p>${l.map(i => `<button class="entree" data-a="fiche" data-id="${esc(i.id)}"><span><span class="pr">${esc(i.pr)}</span><span class="fr">${esc(i.fr)}</span></span><span class="droite">${ar(i.ar)}${etat.items[i.id] ? `<span class="niv" role="img" aria-label="Niveau ${etat.items[i.id].n} sur 5">${'●'.repeat(etat.items[i.id].n)}${'○'.repeat(5 - etat.items[i.id].n)}</span>` : ''}</span></button>`).join('')}
-  ${l.length ? '' : '<p>Rien trouvé. Essaie un mot français, ou la prononciation sans accents : « kifak », « sa7ten ».</p>'}`;
+  ${l.length ? '' : filtre.f === 'renforcer' && !q ? '<p>Rien à renforcer pour l’instant. Les expressions sur lesquelles tu hésites apparaîtront ici.</p>' : '<p>Rien trouvé. Essaie un mot français, ou la prononciation sans accents : « kifak », « sa7ten ».</p>'}`;
 }
 function lexique() {
   page('lexique', 'Lexique', `<input id="q" type="search" placeholder="Français ou prononciation" aria-label="Rechercher" value="${esc(filtre.q)}" autocomplete="off" autocapitalize="off" spellcheck="false">
-  <div class="choixrole">${[['tous', 'Tout'], ['favoris', 'Favoris'], ['verifier', 'À vérifier']].map(([k, t]) => `<button data-a="filtre" data-f="${k}" aria-pressed="${filtre.f === k}">${t}</button>`).join('')}
+  <div class="choixrole">${[['tous', 'Tout'], ['favoris', 'Favoris'], ['renforcer', 'À renforcer'], ['verifier', 'À vérifier']].map(([k, t]) => `<button data-a="filtre" data-f="${k}" aria-pressed="${filtre.f === k}">${t}</button>`).join('')}
   <select id="theme" aria-label="Thème"><option value="">Tous les thèmes</option>${C.themes.map(t => `<option value="${t.id}" ${filtre.theme === t.id ? 'selected' : ''}>${esc(t.titre)}</option>`).join('')}</select></div>
   ${filtre.f === 'verifier' ? '<p class="note">Ce que l’app a ajouté ou que tu as corrigé, à faire relire par une personne qui parle syrien.</p>' : ''}<div id="liste">${listeLexique()}</div>`);
 }
@@ -134,6 +134,7 @@ function fiche(id) {
 const corpsFiche = f => `<div class="cours">${f.blocs.map(b => b.p ? `<p>${gras(b.p)}</p>` : `<div class="tab"><table><thead><tr>${b.t[0].map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${b.t.slice(1).map(l => `<tr>${l.map(c => /[\u0600-\u06ff]/.test(c) && !/[a-z]/.test(c) ? `<td>${ar(c)}</td>` : `<td>${gras(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`).join('')}</div>`;
 
 /* ---------- Séance ---------- */
+const aRenforcer = id => M.fragilite(etat.items[id]) >= 2;
 let vue = null, horloge = Date.now();
 const NOMS = { revision: 'Révision', nouveautes: 'Nouveautés', oral: 'À l’oral' };
 function commencer() {
@@ -148,9 +149,15 @@ function preparerVue() {
     if (!id) return null; Object.assign(e, { id, ex: 'carte' });
   }
   const it = parId[e.id]; if (!it) return null;
-  const x = e.ex ? { ex: e.ex, nb: e.nb || 2 } : M.exercice(it, etat.items[e.id] || M.nouveauRec(M.jour()));
+  const son = voixLa.has(e.id), x = e.ex ? { ex: e.ex, nb: e.nb || 3 } : M.exercice(it, etat.items[e.id] || M.nouveauRec(M.jour()), { voix: son });
+  if (e.ex === 'sens' && son && Math.random() < .5) x.ex = 'ecoute';
   const v = { pos: s.pos, e, it, ...x, montre: false, res: null, dit: [] };
-  if (v.ex === 'choix') Object.assign(v, M.choix(C, it, v.nb, etat.semaine));
+  if (v.ex === 'paires') {
+    const l = M.paires(C, e.ids.map(i => parId[i]).filter(Boolean)); if (l.length < 2) return null;
+    const hasard = () => l.map(i => i.id).sort(() => Math.random() - .5); Object.assign(v, { gauche: hasard(), droite: hasard(), faits: [], fautes: [], choisi: null, erreur: null });
+  }
+  if (['choix', 'sens', 'ecoute', 'reponse'].includes(v.ex)) Object.assign(v, M.choix(C, it, v.nb, etat.semaine, { mode: v.ex === 'ecoute' ? 'sens' : v.ex, vus: etat.items }));
+  if (v.ex === 'trou') v.trou = M.trou(C, it, v.nb, etat.semaine, etat.items);
   if (v.ex === 'ordre') Object.assign(v, M.jetons(C, it, etat.semaine));
   if (v.ex === 'genre') { const g = M.formesGenre(it); v.femme = Math.random() < .5; v.g = g; v.formes = Math.random() < .5 ? [g.h, g.f] : [g.f, g.h]; }
   if (v.ex === 'oral' && it.fComplet && !it.fQui) v.femme = Math.random() < .5;
@@ -165,6 +172,7 @@ function seance() {
   const s = etat.seance; if (!s) return aller('aujourdhui');
   while (s.pos < s.file.length && (!vue || vue.pos !== s.pos)) { vue = preparerVue(); if (!vue) s.pos++; }
   if (s.pos >= s.file.length) return finSeance();
+  if (vue.ex === 'ecoute' && !vue.joue) { vue.joue = true; jouer(vue.it.id); }
   const { e, it, ex } = vue, phases = M.PHASES.filter(p => s.file.some(x => x.ph === p));
   let q = '', bas = '';
   if (ex === 'decouvrir') { q = `<p class="consigne">Nouveau. Dis-le à voix haute, puis continue.</p><div class="carte">${complet(it)}</div>`; bas = suivant(); }
@@ -172,11 +180,22 @@ function seance() {
     q = `<p class="consigne">Que veut dire cette expression ?</p>` + (vue.montre ? `<div class="carte">${complet(it)}</div>` : `<button class="carte" data-a="montrer">${syrien(it, 'grand')}${it.quand && M.norm(it.quand) !== M.norm(it.fr) && !it.rang ? `<span class="quand">${esc(it.quand)}</span>` : ''}<span class="touche">Touche pour retourner la carte</span></button>${sons(it.id)}`);
     bas = vue.montre ? NOTES : `<button class="gros" data-a="montrer">Retourner</button>`;
   }
-  if (ex === 'choix') {
-    const indice = vue.reponse ? `Sens de la formule : ${it.fr}` : `Ça commence par « ${syllabe(it.pr)} »`;
-    q = `<p class="consigne">${vue.reponse ? 'On te dit cela. Que réponds-tu ?' : 'Comment le dit-on ?'}</p><div class="question">${vue.reponse ? syrien(it, 'grand') : `<span class="grand">${esc(it.fr)}</span>${situation(it)}`}</div>
-    <div class="options">${vue.options.map((o, i) => `<button data-a="option" data-i="${i}" ${vue.res ? 'disabled' : ''} class="${vue.res ? o.juste ? 'juste' : i === vue.pris ? 'faux' : '' : ''}">${syrien(o)}${vue.res && o.juste && vue.reponse && o.fr ? `<span class="fr">${esc(o.fr)}</span>` : ''}</button>`).join('')}</div>
-    ${vue.res ? sons(vue.reponse ? it.id + '>0' : it.id) : vue.indice ? `<p class="indice">${esc(indice)}</p>` : '<button class="lien" data-a="indice">Un indice</button>'}`;
+  if (ex === 'paires') {
+    const col = (l, c, f) => `<div>${l.map(i => `<button data-a="paire" data-c="${c}" data-i="${esc(i)}" aria-pressed="${vue.choisi?.c === c && vue.choisi.i === i}" class="${vue.faits.includes(i) ? 'juste' : vue.erreur?.[c] === i ? 'faux' : ''}" ${vue.faits.includes(i) ? 'disabled' : ''}>${f(parId[i])}</button>`).join('')}</div>`;
+    q = `<p class="consigne">Associe chaque expression à son sens.</p><div class="options paires">${col(vue.gauche, 'g', i => `<span class="pr">${esc(i.pr)}</span>`)}${col(vue.droite, 'd', i => esc(i.fr))}</div>`;
+    bas = vue.faits.length === vue.gauche.length ? `<p class="retour su" role="status">${vue.fautes.length ? 'Tout est associé. Les paires hésitantes reviendront.' : 'Tout juste du premier coup.'}</p>${suivant()}` : '';
+  }
+  if (ex === 'choix' || ex === 'reponse' || ex === 'sens' || ex === 'ecoute') {
+    const versFr = ex === 'sens' || ex === 'ecoute', indice = vue.reponse ? `Sens de la formule : ${it.fr}` : versFr ? it.quand && M.norm(it.quand) !== M.norm(it.fr) ? it.quand : '' : `Ça commence par « ${syllabe(it.pr)} »`;
+    q = `<p class="consigne">${{ choix: 'Comment le dit-on ?', reponse: 'On te dit cela. Que réponds-tu ?', sens: 'Que veut dire cette expression ?', ecoute: 'Écoute. Qu’est-ce que cela veut dire ?' }[ex]}</p><div class="question">${ex === 'choix' ? `<span class="grand">${esc(it.fr)}</span>${situation(it)}` : ex === 'ecoute' && !vue.res ? `<span class="sons"><button data-a="jouer" data-k="${esc(it.id)}">${ic('joue')}Réécouter</button><button data-a="jouer" data-k="${esc(it.id)}" data-lent="1">Ralenti</button></span>` : syrien(it, 'grand')}</div>
+    <div class="options">${vue.options.map((o, i) => `<button data-a="option" data-i="${i}" ${vue.res ? 'disabled' : ''} class="${vue.res ? o.juste ? 'juste' : i === vue.pris ? 'faux' : '' : ''}">${versFr ? esc(o.fr) : syrien(o)}${vue.res && (o.juste || i === vue.pris) ? versFr ? o.juste ? '' : `<span class="pr">${esc(o.pr)}</span>` : ex === 'choix' && o.juste ? '' : `<span class="fr">${esc(o.fr || '')}</span>` : ''}</button>`).join('')}</div>
+    ${vue.res ? sons(vue.reponse ? it.id + '>0' : it.id) : !indice ? '' : vue.indice ? `<p class="indice">${esc(indice)}</p>` : '<button class="lien" data-a="indice">Un indice</button>'}`;
+    bas = vue.res ? retour() + suivant() : '';
+  }
+  if (ex === 'trou') {
+    const t = vue.trou;
+    q = `<p class="consigne">Quel mot manque ?</p><div class="question"><span class="petit">${esc(it.fr)}</span><span class="grand">${esc(t.avant)}<span class="vide">${vue.res ? esc(t.bon) : '<span class="cache">mot manquant</span>'}</span>${esc(t.apres)}</span></div>
+    <div class="options">${t.options.map((o, i) => `<button data-a="option" data-i="${i}" ${vue.res ? 'disabled' : ''} class="${vue.res ? o.juste ? 'juste' : i === vue.pris ? 'faux' : '' : ''}"><span class="pr">${esc(o.pr)}</span></button>`).join('')}</div>${vue.res ? sons(it.id) : ''}`;
     bas = vue.res ? retour() + suivant() : '';
   }
   if (ex === 'genre') {
@@ -207,9 +226,9 @@ function repondre(res) {
   const s = etat.seance, { e, it } = vue; if (vue.note) return; vue.note = true;
   const l = parId[e.id];
   if (e.note) {
-    etat.items[e.id] = M.noter(etat.items[e.id] || M.nouveauRec(M.jour()), l, res, s.id, M.jour());
+    etat.items[e.id] = { ...M.noter(etat.items[e.id] || M.nouveauRec(M.jour()), l, res, s.id, M.jour()), dx: vue.ex };
     if (!e.retour) { s.total++; if (res === 'su') s.justes++; }
-  }
+  } else if (etat.items[e.id] && !e.fin) etat.items[e.id] = M.marquer(etat.items[e.id], res);
   if (res === 'su' && !s.sus.includes(it.id)) s.sus.push(it.id);
   if (res === 'revoir' && !e.fin) M.repasser(s, e);
   sauver();
@@ -225,9 +244,10 @@ function finSeance() {
   etat.historique.push({ id: s.id, jour: M.jour(), justes: s.justes, total: s.total }); etat.historique = etat.historique.slice(-400);
   etat.seance = null; vue = null; sauver();
   const neufs = [...new Set(s.file.filter(x => x.ex === 'decouvrir').map(x => x.id))].filter(i => etat.items[i]).map(i => parId[i]);
+  const durs = [...new Set(s.file.map(x => x.id))].filter(i => parId[i] && aRenforcer(i)).map(i => parId[i]);
   app.className = 'enseance';
   app.innerHTML = `<header class="haut"><span></span></header><main class="finie"><h1>Séance terminée</h1><p>${s.total ? `${s.justes} réponse${s.justes > 1 ? 's' : ''} juste${s.justes > 1 ? 's' : ''} sur ${s.total}.` : ''} Les cartes reviendront le bon jour.</p>
-  ${neufs.length ? `<h2>À placer aujourd’hui dans une vraie conversation</h2><ul class="neufs">${neufs.map(i => `<li><span class="pr">${esc(i.pr)}</span><span class="fr">${esc(i.fr)}</span></li>`).join('')}</ul>` : ''}</main><footer class="bas"><a class="gros" href="#aujourdhui">Terminer</a></footer>`;
+  ${neufs.length ? `<h2>À placer aujourd’hui dans une vraie conversation</h2><ul class="neufs">${neufs.map(i => `<li><span class="pr">${esc(i.pr)}</span><span class="fr">${esc(i.fr)}</span></li>`).join('')}</ul>` : ''}${durs.length ? `<h2>Reviendront plus souvent</h2><p>${durs.map(i => esc(i.pr)).join(' · ')}</p>` : ''}</main><footer class="bas"><a class="gros" href="#aujourdhui">Terminer</a></footer>`;
 }
 
 /* ---------- Feuilles : aide, détail, voix, correction ---------- */
@@ -344,7 +364,17 @@ const auto = (res, i) => { vue.res = res; vue.pris = i; repondre(res); seance();
 const A = {
   commencer, reprendre: () => aller('seance'), pause: () => { sauver(); aller('aujourdhui'); }, montrer, suivant: avancer, aide, exporter, suite: suiteDialogue,
   note: d => { repondre(d.r); avancer(); }, indice: () => { vue.indice = true; seance(); },
-  option: d => auto(vue.options[d.i].juste ? 'su' : 'revoir', +d.i),
+  option: d => auto((vue.trou || vue).options[d.i].juste ? 'su' : 'revoir', +d.i),
+  paire: ({ c, i }) => {
+    const p = vue.choisi; vue.erreur = null;
+    if (!p || p.c === c) vue.choisi = p?.i === i ? null : { c, i };
+    else {
+      vue.choisi = null;
+      if (p.i === i) { vue.faits.push(i); if (etat.items[i] && !vue.fautes.includes(i)) { etat.items[i] = M.marquer(etat.items[i], 'su'); sauver(); } }
+      else { vue.erreur = { [p.c]: p.i, [c]: i }; for (const k of [p.i, i]) if (!vue.fautes.includes(k)) { vue.fautes.push(k); if (etat.items[k]) etat.items[k] = M.marquer(etat.items[k], 'presque'); } sauver(); }
+    }
+    seance();
+  },
   forme: d => auto(vue.formes[d.i] === (vue.femme ? vue.g.f : vue.g.h) ? 'su' : 'revoir', +d.i),
   jeton: d => { vue.dit.push(+d.i); seance(); }, oter: d => { vue.dit.splice(+d.i, 1); seance(); },
   valider: () => auto(M.verdictOrdre(vue.bons, vue.dit.map(k => vue.tous[k]))),

@@ -18,23 +18,28 @@ export function formesGenre(it) {
   return r?.fComplet && !r.fQui ? { h: r.pr, f: r.fComplet, reponse: true } : null;
 }
 export const peutAssembler = it => mots(it.pr).length >= 3;
+const trouables = pr => mots(pr).filter((m, i, l) => norm(m).length >= 3 && l.filter(x => norm(x) === norm(m)).length === 1);
+export const peutTrouer = it => mots(it.pr).length >= 2 && trouables(it.pr).length > 0;
 export function niveaux(it) {
-  return [1, 2, ...(formesGenre(it) || peutAssembler(it) ? [3] : []), 4, ...(it.type === 'replique' ? [5] : [])];
+  return [1, 2, ...(formesGenre(it) || peutTrouer(it) || peutAssembler(it) ? [3] : []), 4, ...(it.type === 'replique' ? [5] : [])];
 }
-export function exercice(it, rec, r = Math.random) {
-  switch (rec.n) {
-    case 1: return { ex: 'carte' };
-    case 2: return { ex: 'choix', nb: rec.ok ? 4 : 2 };
-    case 3: { const g = formesGenre(it), a = peutAssembler(it); return { ex: g && (!a || r() < .5) ? 'genre' : 'ordre' }; }
-    case 4: return { ex: 'oral' };
-    default: return { ex: 'dialogue' };
-  }
+// 1 reconnaître, 2 choisir, 3 compléter, 4 dire, 5 répondre dans un dialogue. rec.dx : le dernier exercice fait, pour ne pas refaire le même.
+export function exercice(it, rec, { voix = false, r = Math.random } = {}) {
+  if (rec.n >= 4) return { ex: rec.n === 4 ? 'oral' : 'dialogue' };
+  const l = rec.n === 1 ? ['carte', 'sens'] : rec.n === 2 ? ['choix', it.rep ? 'reponse' : 'sens', ...(voix ? ['ecoute'] : [])]
+    : [...(peutTrouer(it) ? ['trou'] : []), ...(formesGenre(it) ? ['genre'] : []), ...(peutAssembler(it) ? ['ordre'] : [])];
+  if (rec.n === 1 && !rec.dx) return { ex: 'carte' };
+  const autres = l.filter(x => x !== rec.dx), c = autres.length ? autres : l;
+  return { ex: c[Math.floor(r() * c.length)] || 'oral', nb: rec.n === 1 || !rec.ok ? 3 : 4 };
 }
+// Mémoire des erreurs, de 0 à 6 : une erreur compte double, chaque réussite en efface une moitié.
+export const fragilite = rec => rec?.f ?? (rec?.err ? 2 : 0);
+export const marquer = (rec, res) => ({ ...rec, f: Math.max(0, Math.min(6, fragilite(rec) + (res === 'revoir' ? 2 : res === 'presque' ? 1 : -1))) });
 export const nouveauRec = (auj, t = Date.now()) => ({ n: 1, ok: 0, okS: null, err: 0, i: -1, du: auj, vu: auj, maj: t });
 
 // res : 'su' | 'presque' | 'revoir'
 export function noter(rec, it, res, seanceId, auj, t = Date.now()) {
-  const o = { ...rec, maj: t }, nv = niveaux(it);
+  const o = { ...marquer(rec, res), maj: t }, nv = niveaux(it);
   const place = Math.max(0, nv.indexOf(o.n));
   const enAvance = o.du > auj; // exercice en plus, avant la date prévue : la date ne bouge pas
   if (res === 'su') {
@@ -80,30 +85,48 @@ export function apercu(contenu, etat, auj) {
   const connus = contenu.expressions.filter(i => etat.items[i.id]);
   return { dus: connus.filter(i => etat.items[i.id].du <= auj).length, nouveaux: Math.min(nbNouveautes(etat.historique), aApprendre(contenu, etat).length) };
 }
+// Mélange où ce qu'on vient de voir (`avant`) ne revient pas tout de suite
+function melangeEcart(l, avant, r) {
+  const [b, a] = avant.slice(-2).length === 2 ? avant.slice(-2) : [null, avant.at(-1)]; let m;
+  for (let k = 0; k < 40; k++) { m = melange(l, r); const p = m.findIndex(i => i.id === a), q = m.findIndex(i => i.id === b); if ((p < 0 || p >= Math.min(2, l.length - 1)) && (q < 0 || q >= Math.min(1, l.length - 1))) break; }
+  return m;
+}
+// Jusqu'à 4 expressions dont les sens ne se confondent pas
+export function paires(contenu, l) {
+  const pris = [];
+  for (const i of l) if (pris.length < 4 && !pris.some(p => p.id === i.id || norm(p.fr) === norm(i.fr) || norm(p.pr) === norm(i.pr) || contenu.groupes.some(g => g.includes(p.id) && g.includes(i.id)))) pris.push(i);
+  return pris;
+}
 export function construire(contenu, etat, auj, r = Math.random, t = Date.now()) {
-  const rec = i => etat.items[i.id], facilite = i => rec(i).n * 2 + rec(i).i - rec(i).err * 3;
+  const rec = i => etat.items[i.id], f = i => fragilite(rec(i)), facilite = i => rec(i).n * 2 + rec(i).i - f(i) * 1.5;
   const connus = contenu.expressions.filter(rec);
   const dus = connus.filter(i => rec(i).du <= auj).sort((a, b) => rec(a).du < rec(b).du ? -1 : 1);
   const parle = dus.filter(i => rec(i).n >= 4).slice(0, 10);
   let revision = dus.filter(i => rec(i).n < 4).slice(0, 20);
-  if (revision.length < 12) { // renforcement : fait monter les niveaux sans toucher aux dates
-    const plus = connus.filter(i => rec(i).du > auj && rec(i).n < 4).sort((a, b) => rec(a).maj - rec(b).maj);
-    revision = revision.concat(plus.slice(0, 12 - revision.length));
-  }
-  const file = [];
-  for (const i of enCloche(revision, facilite)) file.push({ ph: 'revision', id: i.id, note: true });
+  // Les points faibles reviennent même avant leur date, sans toucher aux dates
+  const libres = () => connus.filter(i => !revision.includes(i) && !parle.includes(i));
+  revision = revision.concat(libres().filter(i => f(i) >= 2).sort((a, b) => f(b) - f(a) || rec(a).maj - rec(b).maj).slice(0, 4));
+  if (revision.length < 12) revision = revision.concat(libres().filter(i => rec(i).n < 4).sort((a, b) => rec(a).maj - rec(b).maj).slice(0, 12 - revision.length));
+  const file = [], passe = [], mettre = e => { file.push(e); passe.push(e.id); };
+  const associer = (ph, l) => { const p = paires(contenu, l); if (p.length >= 3) mettre({ ph, id: p[0].id, ids: p.map(i => i.id), ex: 'paires' }); };
+  if (revision.length >= 6) associer('revision', melange(revision.filter(i => rec(i).n <= 2), r));
+  for (const i of enCloche(revision, facilite)) mettre({ ph: 'revision', id: i.id, note: true });
 
-  const neufs = aApprendre(contenu, etat).slice(0, nbNouveautes(etat.historique));
-  for (let k = 0; k < neufs.length; k += 2) {
-    const duo = neufs.slice(k, k + 2);
-    for (const i of duo) file.push({ ph: 'nouveautes', id: i.id, ex: 'decouvrir' });
-    for (const i of melange(duo, r)) file.push({ ph: 'nouveautes', id: i.id, note: true });
+  // Nouveautés : on en découvre 3 à 5 à la suite, puis on les retrouve mélangées à des anciennes, d'exercice en exercice plus difficile
+  const neufs = aApprendre(contenu, etat).slice(0, nbNouveautes(etat.historique)), taille = neufs.length > 5 ? Math.ceil(neufs.length / 2) : 5;
+  const anciens = [...connus.filter(i => f(i) > 0).sort((a, b) => f(b) - f(a)), ...melange(connus.filter(i => !f(i)), r)], N = 'nouveautes';
+  for (let k = 0; k < neufs.length; k += taille) {
+    const bloc = neufs.slice(k, k + taille), rappels = [...anciens.splice(0, 2), ...neufs.slice(Math.max(0, k - 2), k)].slice(0, 2);
+    for (const i of bloc) mettre({ ph: N, id: i.id, ex: 'decouvrir' });
+    for (const i of melangeEcart([...bloc, ...rappels], passe, r)) mettre({ ph: N, id: i.id, ex: 'carte', ...(bloc.includes(i) && { note: true }) });
+    for (const i of melangeEcart(bloc, passe, r)) mettre({ ph: N, id: i.id, ex: 'sens', nb: 3 });
+    associer(N, melange([...bloc, ...rappels], r));
   }
-  for (const i of melange(neufs, r)) file.push({ ph: 'nouveautes', id: i.id, ex: 'choix', nb: 2 });
+  for (const i of melangeEcart(neufs, passe, r)) mettre({ ph: N, id: i.id, ex: i.rep ? 'reponse' : 'choix', nb: 3 });
 
   const oral = enCloche(parle, facilite).map(i => ({ ph: 'oral', id: i.id, note: true }));
   const deja = new Set(parle.map(i => i.id));
-  const extra = [...neufs, ...melange(revision.filter(i => rec(i).n > 1), r), ...melange(revision, r)]
+  const extra = [...melangeEcart(neufs, passe, r), ...melange(revision.filter(i => rec(i).n > 1), r), ...melange(revision, r)]
     .filter(i => !deja.has(i.id) && deja.add(i.id)).slice(0, Math.max(0, 8 - oral.length));
   // les expressions connues ouvrent et ferment ce moment ; les nouvelles sont au milieu
   const doux = extra.filter(i => !neufs.includes(i)), neuf = extra.filter(i => neufs.includes(i));
@@ -125,26 +148,33 @@ export function repasser(s, e) { // « à revoir » : revient un peu plus loin, 
 }
 
 const cles = x => [x.pr, x.fComplet].filter(Boolean).map(norm);
-export function choix(contenu, it, nb, semaine, r = Math.random) {
-  const rep = it.rep?.[0];
+// mode : 'choix' (français vers syrien), 'sens' (syrien vers français), 'reponse' (que répondre ?). Les mots déjà vus (`vus`) servent d'abord de pièges.
+export function choix(contenu, it, nb, semaine, { mode = 'choix', vus = {}, r = Math.random } = {}) {
+  const rep = mode === 'reponse' && it.rep?.[0];
   const memes = new Set(contenu.groupes.filter(g => g.includes(it.id)).flat());
-  const prises = new Set([...cles(it), ...(it.rep || []).flatMap(cles)]);
+  const prises = new Set([...cles(it), ...(it.rep || []).flatMap(cles)]), sens = new Set([norm((rep || it).fr)]);
   const partout = new Set(contenu.reponsesPartout.map(norm));
-  const proche = i => (i.theme === it.theme ? 0 : 2) + (i.sem != null && i.sem <= semaine ? 0 : 4) + r() * 3;
-  const autres = contenu.expressions.filter(i => i.id !== it.id);
-  let cand;
-  if (rep) cand = autres.filter(i => i.rep && !memes.has(i.id)).flatMap(i => i.rep.slice(0, 1).map(x => ({ o: x, s: proche(i) }))).filter(c => !partout.has(norm(c.o.pr)) && !/…/.test(c.o.pr));
-  else {
-    const sens = norm(it.fr);
-    cand = autres.filter(i => i.type === it.type && norm(i.fr) !== sens && !memes.has(i.id)).map(i => ({ o: i, s: proche(i) }));
-  }
+  const proche = i => (vus[i.id] ? 0 : 3) + (i.theme === it.theme ? 0 : 2) + (i.sem != null && i.sem <= semaine ? 0 : 4) + r() * 3;
+  const autres = contenu.expressions.filter(i => i.id !== it.id && !memes.has(i.id));
+  const cand = rep ? autres.filter(i => i.rep).map(i => ({ o: i.rep[0], s: proche(i) })).filter(c => !partout.has(norm(c.o.pr)) && !/…/.test(c.o.pr))
+    : autres.map(i => ({ o: i, s: proche(i) + (i.type === it.type ? 0 : 20) }));
   const options = [{ ...(rep || it), juste: true }];
   for (const c of cand.sort((a, b) => a.s - b.s)) {
     if (options.length >= nb) break;
-    if (cles(c.o).some(k => prises.has(k))) continue;
-    cles(c.o).forEach(k => prises.add(k)); options.push({ ...c.o, juste: false });
+    if (cles(c.o).some(k => prises.has(k)) || (!rep && sens.has(norm(c.o.fr)))) continue;
+    cles(c.o).forEach(k => prises.add(k)); sens.add(norm(c.o.fr)); options.push({ ...c.o, juste: false });
   }
   return { reponse: !!rep, options: melange(options, r) };
+}
+// Mot manquant, à retrouver parmi trois ou quatre
+export function trou(contenu, it, nb, semaine, vus = {}, r = Math.random) {
+  const l = trouables(it.pr), bon = l[Math.floor(r() * l.length)], pris = new Set(mots(it.pr).map(norm)), options = [{ pr: bon, juste: true }];
+  for (const m of [...melange(contenu.expressions.filter(i => vus[i.id] && i.id !== it.id), r), ...melange(contenu.expressions.filter(i => !vus[i.id] && i.sem === semaine), r), ...melange(contenu.expressions, r)].flatMap(i => mots(i.pr))) {
+    if (options.length >= nb) break;
+    if (norm(m).length < 3 || pris.has(norm(m))) continue; pris.add(norm(m)); options.push({ pr: m, juste: false });
+  }
+  const k = it.pr.split(/(\s+)/), p = k.findIndex(x => mots(x)[0] === bon);
+  return { bon, avant: k.slice(0, p).join('') + k[p].slice(0, k[p].indexOf(bon)), apres: k[p].slice(k[p].indexOf(bon) + bon.length) + k.slice(p + 1).join(''), options: melange(options, r) };
 }
 export function jetons(contenu, it, semaine, r = Math.random) {
   const bons = mots(it.pr), pris = new Set(bons.map(norm));
