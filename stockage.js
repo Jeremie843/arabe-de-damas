@@ -1,4 +1,4 @@
-// Tout reste sur l'appareil : progression dans localStorage, voix dans IndexedDB.
+// Sur l'appareil : progression dans localStorage, voix dans IndexedDB.
 import { etatVide } from './moteur.js';
 const CLE = 'arabe:etat';
 export function lireEtat() {

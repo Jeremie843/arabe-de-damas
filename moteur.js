@@ -161,9 +161,10 @@ export function appliquerCorrections(contenu, corrections) {
   const c = structuredClone(contenu);
   for (const i of [...c.expressions, ...c.dialogues.flatMap(d => d.lignes)]) {
     const k = corrections[i.id]; if (!k?.champs) continue;
-    const { rep, ...reste } = k.champs;
+    const { rep, reps, ...reste } = k.champs;
     Object.assign(i, reste, { corrige: true });
     if (rep && i.rep) Object.assign(i.rep[0], rep);
+    for (const [n, x] of Object.entries(reps || {})) if (i.rep?.[n]) Object.assign(i.rep[n], x);
   }
   return c;
 }
@@ -175,5 +176,34 @@ export function fusionner(ici, la) {
   if ((la.majSemaine || 0) > (o.majSemaine || 0)) { o.semaine = la.semaine; o.majSemaine = la.majSemaine; }
   const vus = new Set(o.historique.map(h => h.id));
   o.historique = [...o.historique, ...(la.historique || []).filter(h => !vus.has(h.id))].sort((a, b) => a.id < b.id ? -1 : 1);
+  return o;
+}
+
+/* ---------- Studio ---------- */
+// Tout ce qui se dit, semaine par semaine. Deux textes identiques ne s'enregistrent qu'une fois : `cles` liste toutes leurs cartes.
+export function pistes(contenu) {
+  const vues = new Map(), parSem = new Map(), noms = contenu.semaines.map(s => s.n);
+  for (const n of [...noms, null]) parSem.set(n, []);
+  const ajouter = (sem, cle, x, plus) => {
+    const t = `${x.pr}|${x.ar || ''}`, deja = vues.get(t); if (deja) return deja.cles.push(cle);
+    const p = { cles: [cle], x, ...plus }; vues.set(t, p); parSem.get(parSem.has(sem) ? sem : null).push(p);
+  };
+  for (const n of [...noms, null]) {
+    for (const e of contenu.expressions) if ((e.sem ?? null) === n) { ajouter(n, e.id, e, { quand: e.quand }); e.rep?.forEach((r, i) => ajouter(n, `${e.id}>${i}`, r, { avant: `On te dit « ${e.pr} ». Tu réponds :` })); }
+    for (const d of contenu.dialogues) if ((d.sem ?? null) === n) for (const l of d.lignes) ajouter(n, l.id, l, { avant: `Dialogue « ${d.titre} », ${l.qui} :` });
+  }
+  return [...parSem].map(([sem, l]) => ({ sem, pistes: l })).filter(s => s.pistes.length);
+}
+// Correction faite au Studio : le texte syrien vaut pour toutes les cartes de la piste, le français pour la première.
+export function corrigerPiste(origine, corrections, cles, avant, v, maj) {
+  const o = {}, tous = Object.fromEntries([...origine.expressions, ...origine.dialogues.flatMap(d => d.lignes)].map(i => [i.id, i]));
+  cles.forEach((cle, k) => {
+    const [id, n] = cle.split('>'), champs = structuredClone((o[id] || corrections[id])?.champs || {}), base = n === undefined ? tous[id] : tous[id].rep[n];
+    const cible = n === undefined ? champs : n === '0' ? champs.rep ||= {} : (champs.reps ||= {})[n] ||= {};
+    for (const c of k ? ['pr', 'ar'] : ['pr', 'ar', 'fr']) if (v[c] !== (avant[c] || '')) { if (v[c] === (base[c] || '')) delete cible[c]; else cible[c] = v[c]; }
+    for (const i of Object.keys(champs.reps || {})) if (!Object.keys(champs.reps[i]).length) delete champs.reps[i];
+    for (const c of ['rep', 'reps']) if (champs[c] && !Object.keys(champs[c]).length) delete champs[c];
+    o[id] = { champs: Object.keys(champs).length ? champs : null, maj };
+  });
   return o;
 }

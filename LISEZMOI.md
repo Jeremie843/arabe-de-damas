@@ -7,4 +7,8 @@ Application web pour apprendre à parler l’arabe syrien, 15 minutes par jour. 
 - **Tester** : `npm test`
 - **Avant chaque publication** : `node outils/publier.mjs`, sinon les téléphones gardent l’ancienne version.
 
-La progression, les corrections et les voix restent sur l’appareil. Rien n’est envoyé.
+## Le Studio
+
+`studio/` est une seconde app, qui sert seulement à enregistrer les voix. Elle les envoie, avec les corrections, dans le dépôt privé `arabe-voix` ; l’app les reprend à l’ouverture (`lien.js`). Il faut une clé GitHub limitée à ce dépôt (Contents : lecture et écriture), collée dans Réglages. Elle reste sur l’appareil : elle n’est ni dans ce code, ni dans la sauvegarde exportée.
+
+La progression reste sur l’appareil. Sans clé, rien n’est envoyé.

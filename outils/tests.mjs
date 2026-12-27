@@ -52,3 +52,14 @@ test('8 semaines simulées, une séance par jour, 85 % de réussite', () => {
   }
   console.log('Semaine suivante proposée aux jours :', passages.join(', ')); assert.ok(passages.length >= 6);
 });
+test('studio : chaque carte a sa piste, une seule fois', () => {
+  const cles = [...C.expressions.flatMap(e => [e.id, ...(e.rep || []).map((r, i) => e.id + '>' + i)]), ...C.dialogues.flatMap(d => d.lignes.map(l => l.id))], p = M.pistes(C).flatMap(s => s.pistes);
+  assert.deepEqual(p.flatMap(x => x.cles).sort(), cles.sort()); assert.equal(new Set(p.map(x => x.x.pr + '|' + (x.x.ar || ''))).size, p.length);
+});
+test('studio : une correction touche toutes les cartes identiques, puis s’annule', () => {
+  for (const p of M.pistes(C).flatMap(s => s.pistes)) {
+    const v = { pr: p.x.pr + 'z', ar: (p.x.ar || '') + 'ز', fr: p.x.fr + ' !' }, c = M.corrigerPiste(C, {}, p.cles, p.x, v, 1), q = M.pistes(M.appliquerCorrections(C, c)).flatMap(s => s.pistes).filter(x => x.cles.some(k => p.cles.includes(k)));
+    assert.equal(q.length, 1, p.cles[0]); assert.deepEqual([...q[0].cles].sort(), [...p.cles].sort()); assert.equal(q[0].x.fr, v.fr);
+    const r = M.corrigerPiste(C, c, p.cles, q[0].x, { pr: p.x.pr, ar: p.x.ar || '', fr: p.x.fr }, 2); assert.ok(Object.values(r).every(x => !x.champs), p.cles[0]);
+  }
+});

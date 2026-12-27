@@ -1,5 +1,7 @@
 import * as M from './moteur.js';
 import { lireEtat, ecrireEtat, voix, versTexte, versTampon } from './stockage.js';
+import * as lien from './lien.js';
+import { enregistrer, microPossible, panneMicro, PRESQUE_MUET } from './micro.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -246,7 +248,7 @@ function corriger(id) {
 function enregistrerCorrection(form) {
   const id = form.dataset.id, o = origine.expressions.find(x => x.id === id), d = new FormData(form), lire = (p, b) => { const c = {}; for (const [k] of CHAMPS) { const v = (d.get(p + k) || '').trim(); if (v !== (b[k] || '')) c[k] = v; } return c; };
   if (!d.get('pr').trim() || !d.get('fr').trim() || (o.rep && !d.get('r-pr').trim())) { const e = $('#err'); e.hidden = false; e.textContent = 'La prononciation et le français sont nécessaires.'; return; }
-  const champs = lire('', o); if (o.rep) { const r = lire('r-', o.rep[0]); if (Object.keys(r).length) champs.rep = r; }
+  const champs = lire('', o); if (o.rep) { const r = lire('r-', o.rep[0]); if (Object.keys(r).length) champs.rep = r; } const reps = etat.corrections[id]?.champs?.reps; if (reps) champs.reps = reps;
   etat.corrections[id] = { champs: Object.keys(champs).length ? champs : null, maj: Date.now() }; sauver(); preparer(); vue = null; rafraichir(); detail(id); annoncer('Correction enregistrée');
 }
 
@@ -260,12 +262,12 @@ async function jouer(cle, lent) {
   } catch { annoncer('Lecture impossible sur cet appareil.'); }
 }
 let magneto = null;
-function arreterMicro() { const m = magneto; magneto = null; if (m) { clearTimeout(m.t); m.garder = false; m.ctx?.close(); if (m.rec?.state === 'recording') m.rec.stop(); m.flux?.getTracks().forEach(t => t.stop()); } }
+function arreterMicro() { const m = magneto; magneto = null; m?.r?.annuler(); }
 function feuilleVoix(cle) {
   arreterMicro();
-  const [id, n] = cle.split('>'), x = n === undefined ? parId[id] : parId[id].rep[n], possible = !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+  const [id, n] = cle.split('>'), x = n === undefined ? parId[id] : parId[id].rep[n];
   ouvrir(`<h2>La voix d’un proche</h2><p>C’est le modèle que tu réécouteras : fais-le enregistrer par quelqu’un qui parle syrien. Toi, tu n’as pas besoin de t’enregistrer.</p><div class="carte">${syrien(x, 'grand')}${feminin(x)}${voixLa.has(cle) ? sons(cle).replace(/<button data-a="voix".*?<\/button>/, '') : ''}</div>
-  ${possible ? `<button class="gros enreg" data-a="micro" data-k="${esc(cle)}">${ic('micro')}<span>Enregistrer</span></button><div class="niveau" id="niveau" hidden><i></i></div><p class="note" id="etatmicro" role="status" hidden></p>` : '<p class="note">Le micro n’est pas disponible ici. Ajoute un fichier enregistré avec le téléphone.</p>'}
+  ${microPossible ? `<button class="gros enreg" data-a="micro" data-k="${esc(cle)}">${ic('micro')}<span>Enregistrer</span></button><div class="niveau" id="niveau" hidden><i></i></div><p class="note" id="etatmicro" role="status" hidden></p>` : '<p class="note">Le micro n’est pas disponible ici. Ajoute un fichier enregistré avec le téléphone.</p>'}
   <label class="fichier">Choisir un fichier audio<input type="file" id="audio" accept="audio/*,.m4a,.mp3,.wav,.ogg,.aac" data-c="audio" data-k="${esc(cle)}"></label>
   ${voixLa.has(cle) ? `<button class="lien" data-a="oterVoix" data-k="${esc(cle)}">Supprimer cette voix</button>` : ''}<p class="petit">La voix reste sur cet appareil. Elle est incluse dans la sauvegarde.</p>`);
 }
@@ -275,41 +277,39 @@ async function garderVoix(cle, blob) {
   catch { annoncer('Pas assez de place pour garder cette voix.'); }
 }
 const direMicro = t => { const p = $('#etatmicro'); if (p) { p.hidden = !t; p.textContent = t; } };
-const PANNES = {
-  NotAllowedError: /Android/.test(navigator.userAgent)
-    ? `Le micro est bloqué. 1) Ouvre Chrome, menu ⋮, Paramètres, Paramètres des sites, Micro : active-le, et si ${location.hostname} est dans les sites bloqués, autorise-le. 2) Dans les paramètres du téléphone : Applications, Chrome, Autorisations, Micro : autorise-le. 3) Ferme cette app, rouvre-la et réessaie.`
-    : 'Le micro est bloqué. Sur ordinateur : clique sur l’icône à gauche de l’adresse, autorise le micro, puis recharge la page. Sur iPhone : Réglages, Apps, Safari, Micro.',
-  NotFoundError: 'Aucun micro trouvé sur cet appareil. Branche-en un, ou ajoute un fichier audio.',
-  NotReadableError: 'Le micro ne répond pas. Une autre application l’utilise peut-être : ferme-la, puis réessaie.',
-};
-// Barre de niveau : montre que le micro entend quelque chose
-function suivreNiveau(m) {
-  try {
-    m.ctx = new (window.AudioContext || window.webkitAudioContext)(); m.ctx.resume?.();
-    const an = m.ctx.createAnalyser(), d = new Uint8Array(an.fftSize); m.ctx.createMediaStreamSource(m.flux).connect(an); m.max = 0; m.vues = 0;
-    const barre = $('#niveau'); barre.hidden = false;
-    const voir = () => {
-      if (magneto !== m) return;
-      if (m.ctx.state === 'running') { an.getByteTimeDomainData(d); const n = Math.max(...d.map(x => Math.abs(x - 128))) / 128; m.max = Math.max(m.max, n); m.vues++; barre.firstElementChild.style.width = Math.min(100, n * 160) + '%'; }
-      requestAnimationFrame(voir);
-    }; voir();
-  } catch {}
-}
 async function micro(cle, bouton) {
-  if (magneto?.rec) { magneto.garder = true; return magneto.rec.stop(); }
-  if (magneto) return;
-  const m = magneto = { garder: false }; direMicro('Si le navigateur le demande, autorise le micro.');
-  try {
-    const flux = await navigator.mediaDevices.getUserMedia({ audio: true });
-    if (magneto !== m || !feuille.open) { flux.getTracks().forEach(t => t.stop()); if (magneto === m) magneto = null; return; }
-    m.flux = flux;
-    const type = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(t => MediaRecorder.isTypeSupported(t)), morceaux = [];
-    m.rec = new MediaRecorder(flux, type ? { mimeType: type } : undefined);
-    m.rec.ondataavailable = e => e.data.size && morceaux.push(e.data);
-    m.rec.onstop = () => { flux.getTracks().forEach(t => t.stop()); clearTimeout(m.t); if (m.ctx && m.ctx.state !== 'closed') m.ctx.close(); if (magneto === m) magneto = null; if (m.garder) garderVoix(cle, new Blob(morceaux, { type: m.rec.mimeType || type })).then(() => { if (m.vues > 20 && m.max < .02) direMicro('Je n’ai entendu presque aucun son. Écoute le résultat ; s’il est vide, vérifie quel micro est choisi, puis réenregistre.'); }); };
-    m.rec.start(); suivreNiveau(m); direMicro('J’enregistre. Parle, puis touche « Arrêter et garder ».'); m.t = setTimeout(() => { m.garder = true; if (m.rec.state === 'recording') m.rec.stop(); }, 20000);
-    bouton.classList.add('actif'); $('span', bouton).textContent = 'Arrêter et garder';
-  } catch (e) { if (magneto === m) magneto = null; m.flux?.getTracks().forEach(t => t.stop()); direMicro(PANNES[e.name] || `Le micro n’a pas pu démarrer (${e.name}). Ajoute plutôt un fichier audio.`); }
+  if (magneto) return magneto.r?.arreter();
+  const m = magneto = {}; direMicro('Si le navigateur le demande, autorise le micro.');
+  try { m.r = await enregistrer($('#niveau')); } catch (e) { if (magneto === m) { magneto = null; direMicro(panneMicro(e)); } return; }
+  if (magneto !== m || !feuille.open) { m.r.annuler(); if (magneto === m) magneto = null; return; }
+  direMicro('J’enregistre. Parle, puis touche « Arrêter et garder ».'); bouton.classList.add('actif'); $('span', bouton).textContent = 'Arrêter et garder';
+  const f = await m.r.fini; if (magneto === m) magneto = null; if (!f) return;
+  await garderVoix(cle, f.blob); if (f.muet) direMicro(PRESQUE_MUET);
+}
+
+/* ---------- Voix du Studio ---------- */
+let panneLien = null;
+async function recevoir(dire) {
+  if (!lien.reliee()) return;
+  const { recues, erreur } = await lien.synchroniser(); panneLien = erreur || null;
+  if (!lien.reliee()) return; // tout effacé entre-temps
+  recues.forEach(k => voixLa.add(k)); let cor = 0;
+  for (const [id, c] of Object.entries(lien.etatLien().corrections)) if ((c.maj || 0) > (etat.corrections[id]?.maj || 0)) { etat.corrections[id] = c; etat.verifies[id] = { on: true, maj: c.maj }; cor++; }
+  if (cor) { sauver(); preparer(); }
+  if (location.hash === '#reglages') { if (!document.activeElement?.matches('input')) reglages(); } else if ((recues.length || cor) && !feuille.open) rafraichir();
+  const t = [recues.length && `${recues.length} nouvelle${recues.length > 1 ? 's' : ''} voix`, cor && `${cor} correction${cor > 1 ? 's' : ''}`].filter(Boolean).join(' et ');
+  if (t) annoncer(`Reçu du Studio : ${t}`); else if (dire) annoncer(erreur ? erreur.message : 'Rien de nouveau pour l’instant'); else if (erreur?.code === 'cle') annoncer('Les voix n’arrivent plus : regarde dans Réglages.');
+}
+const lienStudio = () => new URL('studio/', location.href.split('#')[0]).href;
+const sectionStudio = () => {
+  const l = lien.etatLien(), champ = `<form data-f="cle"><label>Clé du dépôt des voix<input name="cle" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label><p id="errcle" class="retour revoir" hidden></p><button class="su">Relier</button></form>`;
+  return `<section><h2>Voix du Studio</h2>${l.cle ? `<p>${panneLien ? esc(panneLien.message) : l.le ? `Relié. Dernière vérification le ${new Date(l.le).toLocaleString('fr-BE', { dateStyle: 'short', timeStyle: 'short' })}.` : 'Relié.'} Les nouvelles voix arrivent à l’ouverture de l’app.</p>
+  <div class="actions"><button class="su" data-a="recevoir">Chercher les nouvelles voix</button><button data-a="inviter">Envoyer le lien du Studio</button></div><p class="petit">Ce lien contient la clé : envoie-le seulement à la personne qui enregistre.</p>${panneLien?.code === 'cle' ? champ : '<button class="lien" data-a="delier">Oublier la clé</button>'}` : `<p>Une personne enregistre les expressions dans le Studio, sur son téléphone, et elles arrivent ici toutes seules.</p>${champ}`}</section>`;
+};
+async function inviter() {
+  const url = `${lienStudio()}#cle=${lien.etatLien().cle}`;
+  if (matchMedia('(pointer: coarse)').matches && navigator.share) { try { return await navigator.share({ title: 'Studio, Arabe de Damas', url }); } catch (e) { if (e.name === 'AbortError') return; } }
+  try { await navigator.clipboard.writeText(url); annoncer('Lien copié'); } catch { annoncer('Le lien n’a pas pu être copié.'); }
 }
 
 /* ---------- Réglages et sauvegarde ---------- */
@@ -318,9 +318,10 @@ function reglages() {
   page('', 'Réglages', `<div class="corps"><section><h2>Sauvegarde</h2><p>Ta progression, tes corrections (${cor}) et les voix (${voixLa.size}) sont gardées sur cet appareil seulement. Pour les emporter sur un autre appareil, exporte ici puis importe là-bas.</p>
   <label class="coche"><input type="checkbox" id="avecvoix" checked><span>Inclure les voix</span></label><div class="actions"><button class="su" data-a="exporter">Exporter</button><label class="fichier">Importer<input type="file" id="import" accept=".json,application/json" data-c="import"></label></div>
   <p class="petit">L’import complète ce qui est déjà là : pour chaque carte, la version la plus récente est gardée.</p></section>
+  ${sectionStudio()}
   <section><h2>Affichage</h2><div class="choixrole">${[['auto', 'Automatique'], ['light', 'Clair'], ['dark', 'Sombre']].map(([k, t]) => `<button data-a="theme" data-t="${k}" aria-pressed="${etat.reglages.theme === k}">${t}</button>`).join('')}</div></section>
   ${installee ? '' : `<section><h2>Installer sur le téléphone</h2><p><b>iPhone</b> : dans Safari, bouton Partager, puis « Sur l’écran d’accueil ».</p><p><b>Android</b> : dans Chrome, menu ⋮, puis « Installer l’application ».</p><p class="petit">Installe-la avant de commencer : sur iPhone, l’app installée ne reprend pas la progression faite dans Safari.</p></section>`}
-  <section><h2>Tout effacer</h2><p>Efface la progression, les corrections, les favoris et les voix de cet appareil. Exporte d’abord si tu veux les garder.</p><button data-a="effacer">Tout effacer</button></section></div>`);
+  <section><h2>Tout effacer</h2><p>Efface la progression, les corrections, les favoris, les voix et la clé du Studio sur cet appareil. Exporte d’abord si tu veux les garder.</p><button data-a="effacer">Tout effacer</button></section></div>`);
 }
 async function exporter() {
   const e = { ...etat, seance: null }, sons_ = {};
@@ -354,9 +355,10 @@ const A = {
   oterVoix: async d => { await voix.effacer(d.k); voixLa.delete(d.k); rafraichir(); feuilleVoix(d.k); },
   favori: d => { etat.favoris[d.id] = { on: !etat.favoris[d.id]?.on, maj: Date.now() }; sauver(); detail(d.id); rafraichir(); },
   verifie: d => { etat.verifies[d.id] = { on: aVerifier(parId[d.id]), maj: Date.now() }; sauver(); detail(d.id); rafraichir(); },
+  recevoir: () => recevoir(true), inviter, delier: () => { lien.poserCle(''); reglages(); },
   corriger: d => corriger(d.id), original: d => { etat.corrections[d.id] = { champs: null, maj: Date.now() }; sauver(); preparer(); vue = null; rafraichir(); detail(d.id); },
   theme: d => { etat.reglages.theme = d.t; sauver(); if (d.t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = d.t; reglages(); },
-  effacer: async (d, b) => { if (!b.dataset.sur) { b.dataset.sur = 1; b.classList.add('danger'); b.textContent = 'Toucher encore pour tout effacer'; return; } for (const k of voixLa) await voix.effacer(k); voixLa.clear(); etat = M.etatVide(); sauver(); delete document.documentElement.dataset.theme; preparer(); vue = null; reglages(); annoncer('Tout est effacé'); },
+  effacer: async (d, b) => { if (!b.dataset.sur) { b.dataset.sur = 1; b.classList.add('danger'); b.textContent = 'Toucher encore pour tout effacer'; return; } for (const k of voixLa) await voix.effacer(k); voixLa.clear(); lien.oublier(); panneLien = null; etat = M.etatVide(); sauver(); delete document.documentElement.dataset.theme; preparer(); vue = null; reglages(); annoncer('Tout est effacé'); },
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b) A[b.dataset.a](b.dataset, b); else if (e.target === feuille) feuille.close(); });
 document.addEventListener('change', e => {
@@ -368,14 +370,14 @@ document.addEventListener('change', e => {
   if (t.id === 'theme') { filtre.theme = t.value; $('#liste').innerHTML = listeLexique(); }
 });
 document.addEventListener('input', e => { if (e.target.id === 'q') { filtre.q = e.target.value; $('#liste').innerHTML = listeLexique(); } });
-document.addEventListener('submit', e => { e.preventDefault(); if (e.target.dataset.f === 'corriger') enregistrerCorrection(e.target); });
+document.addEventListener('submit', e => { e.preventDefault(); if (e.target.dataset.f === 'corriger') enregistrerCorrection(e.target); if (e.target.dataset.f === 'cle') { const c = lien.extraireCle(new FormData(e.target).get('cle')); if (!c) { const p = $('#errcle'); p.hidden = false; p.textContent = 'Ce n’est pas une clé GitHub : elle commence par github_pat_.'; return; } lien.poserCle(c); panneLien = null; reglages(); recevoir(true); } });
 feuille.addEventListener('close', arreterMicro);
 document.addEventListener('keydown', e => { // clavier du PC
   if (location.hash !== '#seance' || feuille.open || e.ctrlKey || e.metaKey || e.altKey) return;
   if ((e.key === ' ' || e.key === 'Enter') && !e.target.closest('button,a,summary')) { const b = $('.bas .gros') || $('.notes .su'); if (b) { e.preventDefault(); b.click(); } }
   if (/^[1-4]$/.test(e.key)) document.querySelectorAll('.notes button, .options button:not(:disabled)')[e.key - 1]?.click();
 });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) horloge = Date.now(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { horloge = Date.now(); if (origine && Date.now() - lien.etatLien().le > 3e5) recevoir(); } });
 
 /* ---------- Navigation ---------- */
 function aller(h) { if (location.hash === '#' + h) router(); else location.hash = h; }
@@ -391,6 +393,6 @@ addEventListener('hashchange', () => { if (feuille.open) feuille.close(); if (!l
 try {
   const r = await fetch('contenu.json'); if (!r.ok) throw Error(r.status);
   origine = await r.json(); try { voixLa = new Set(await voix.cles()); } catch {}
-  preparer(); router(); navigator.storage?.persist?.();
+  preparer(); router(); recevoir(); navigator.storage?.persist?.();
 } catch (e) { console.error(e); app.innerHTML = '<p class="attente">Le contenu n’a pas pu être chargé. Vérifie la connexion, puis rouvre l’app.</p>'; }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
