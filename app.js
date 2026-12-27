@@ -7,7 +7,7 @@ const app = $('#app'), feuille = $('#feuille');
 let etat = lireEtat(), origine, C, parId, voixLa = new Set();
 
 const sauver = () => { if (!ecrireEtat(etat)) annoncer('Sauvegarde impossible : la mémoire du navigateur est pleine ou bloquée.'); };
-function annoncer(t) { const a = $('#annonce'); a.textContent = t; a.classList.add('la'); clearTimeout(annoncer.t); annoncer.t = setTimeout(() => a.classList.remove('la'), 3500); }
+function annoncer(t) { const a = $('#annonce'); a.textContent = t; if (a.showPopover) { if (a.matches(':popover-open')) a.hidePopover(); a.showPopover(); } a.classList.add('la'); clearTimeout(annoncer.t); annoncer.t = setTimeout(() => a.classList.remove('la'), 3500); }
 function preparer() { C = M.appliquerCorrections(origine, etat.corrections); parId = Object.fromEntries([...C.dialogues.flatMap(d => d.lignes), ...C.expressions].map(i => [i.id, i])); }
 
 /* ---------- Morceaux d'affichage ---------- */
@@ -25,7 +25,7 @@ const gras = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
 function sons(cle) {
   return voixLa.has(cle)
     ? `<span class="sons"><button data-a="jouer" data-k="${esc(cle)}">${ic('joue')}Écouter</button><button data-a="jouer" data-k="${esc(cle)}" data-lent="1">Ralenti</button><button data-a="voix" data-k="${esc(cle)}" aria-label="Changer la voix">${ic('micro')}</button></span>`
-    : `<span class="sons"><button class="discret" data-a="voix" data-k="${esc(cle)}">${ic('micro')}Ajouter une voix</button></span>`;
+    : `<span class="sons"><button class="discret" data-a="voix" data-k="${esc(cle)}">${ic('micro')}Ajouter la voix d’un proche</button></span>`;
 }
 const reponses = it => it.rep?.length ? `<div class="reps"><h3>On répond</h3>${it.rep.map((r, i) => `<div class="rep">${syrien(r, 'moyen')}${feminin(r)}${r.fr ? `<span class="fr">${esc(r.fr)}</span>` : ''}${sons(it.id + '>' + i)}</div>`).join('')}</div>` : '';
 const situation = it => it.quand && it.quand !== it.fr ? `<p class="quand">${esc(it.quand)}</p>` : '';
@@ -165,7 +165,7 @@ function seance() {
   if (s.pos >= s.file.length) return finSeance();
   const { e, it, ex } = vue, phases = M.PHASES.filter(p => s.file.some(x => x.ph === p));
   let q = '', bas = '';
-  if (ex === 'decouvrir') { q = `<p class="consigne">Nouveau. Lis-le à voix haute.</p><div class="carte">${complet(it)}</div>`; bas = suivant(); }
+  if (ex === 'decouvrir') { q = `<p class="consigne">Nouveau. Dis-le à voix haute, puis continue.</p><div class="carte">${complet(it)}</div>`; bas = suivant(); }
   if (ex === 'carte') {
     q = `<p class="consigne">Que veut dire cette expression ?</p>` + (vue.montre ? `<div class="carte">${complet(it)}</div>` : `<button class="carte" data-a="montrer">${syrien(it, 'grand')}${it.quand && M.norm(it.quand) !== M.norm(it.fr) && !it.rang ? `<span class="quand">${esc(it.quand)}</span>` : ''}<span class="touche">Touche pour retourner la carte</span></button>${sons(it.id)}`);
     bas = vue.montre ? NOTES : `<button class="gros" data-a="montrer">Retourner</button>`;
@@ -260,24 +260,45 @@ async function jouer(cle, lent) {
   } catch { annoncer('Lecture impossible sur cet appareil.'); }
 }
 let magneto = null;
-function arreterMicro() { const m = magneto; magneto = null; if (m) { clearTimeout(m.t); m.garder = false; if (m.rec?.state === 'recording') m.rec.stop(); m.flux?.getTracks().forEach(t => t.stop()); } }
+function arreterMicro() { const m = magneto; magneto = null; if (m) { clearTimeout(m.t); m.garder = false; m.ctx?.close(); if (m.rec?.state === 'recording') m.rec.stop(); m.flux?.getTracks().forEach(t => t.stop()); } }
 function feuilleVoix(cle) {
   arreterMicro();
   const [id, n] = cle.split('>'), x = n === undefined ? parId[id] : parId[id].rep[n], possible = !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
-  ouvrir(`<h2>Une voix pour cette expression</h2><div class="carte">${syrien(x, 'grand')}${feminin(x)}${voixLa.has(cle) ? sons(cle).replace(/<button data-a="voix".*?<\/button>/, '') : ''}</div>
-  ${possible ? `<button class="gros enreg" data-a="micro" data-k="${esc(cle)}">${ic('micro')}<span>Enregistrer</span></button>` : '<p class="note">Le micro n’est pas disponible ici. Ajoute un fichier enregistré avec le téléphone.</p>'}
+  ouvrir(`<h2>La voix d’un proche</h2><p>C’est le modèle que tu réécouteras : fais-le enregistrer par quelqu’un qui parle syrien. Toi, tu n’as pas besoin de t’enregistrer.</p><div class="carte">${syrien(x, 'grand')}${feminin(x)}${voixLa.has(cle) ? sons(cle).replace(/<button data-a="voix".*?<\/button>/, '') : ''}</div>
+  ${possible ? `<button class="gros enreg" data-a="micro" data-k="${esc(cle)}">${ic('micro')}<span>Enregistrer</span></button><div class="niveau" id="niveau" hidden><i></i></div><p class="note" id="etatmicro" role="status" hidden></p>` : '<p class="note">Le micro n’est pas disponible ici. Ajoute un fichier enregistré avec le téléphone.</p>'}
   <label class="fichier">Choisir un fichier audio<input type="file" id="audio" accept="audio/*,.m4a,.mp3,.wav,.ogg,.aac" data-c="audio" data-k="${esc(cle)}"></label>
   ${voixLa.has(cle) ? `<button class="lien" data-a="oterVoix" data-k="${esc(cle)}">Supprimer cette voix</button>` : ''}<p class="petit">La voix reste sur cet appareil. Elle est incluse dans la sauvegarde.</p>`);
 }
 async function garderVoix(cle, blob) {
-  if (!blob.size) return annoncer('Enregistrement vide. Réessaie en parlant après le signal rouge.');
+  if (!blob.size) return annoncer('Enregistrement vide. Touche Enregistrer, parle, puis touche « Arrêter et garder ».');
   try { await voix.ecrire(cle, { tampon: await blob.arrayBuffer(), type: blob.type || 'audio/mp4', maj: Date.now() }); voixLa.add(cle); navigator.storage?.persist?.(); rafraichir(); feuilleVoix(cle); annoncer('Voix gardée'); }
   catch { annoncer('Pas assez de place pour garder cette voix.'); }
+}
+const direMicro = t => { const p = $('#etatmicro'); if (p) { p.hidden = !t; p.textContent = t; } };
+const PANNES = {
+  NotAllowedError: /Android/.test(navigator.userAgent)
+    ? `Le micro est bloqué. 1) Ouvre Chrome, menu ⋮, Paramètres, Paramètres des sites, Micro : active-le, et si ${location.hostname} est dans les sites bloqués, autorise-le. 2) Dans les paramètres du téléphone : Applications, Chrome, Autorisations, Micro : autorise-le. 3) Ferme cette app, rouvre-la et réessaie.`
+    : 'Le micro est bloqué. Sur ordinateur : clique sur l’icône à gauche de l’adresse, autorise le micro, puis recharge la page. Sur iPhone : Réglages, Apps, Safari, Micro.',
+  NotFoundError: 'Aucun micro trouvé sur cet appareil. Branche-en un, ou ajoute un fichier audio.',
+  NotReadableError: 'Le micro ne répond pas. Une autre application l’utilise peut-être : ferme-la, puis réessaie.',
+};
+// Barre de niveau : montre que le micro entend quelque chose
+function suivreNiveau(m) {
+  try {
+    m.ctx = new (window.AudioContext || window.webkitAudioContext)(); m.ctx.resume?.();
+    const an = m.ctx.createAnalyser(), d = new Uint8Array(an.fftSize); m.ctx.createMediaStreamSource(m.flux).connect(an); m.max = 0; m.vues = 0;
+    const barre = $('#niveau'); barre.hidden = false;
+    const voir = () => {
+      if (magneto !== m) return;
+      if (m.ctx.state === 'running') { an.getByteTimeDomainData(d); const n = Math.max(...d.map(x => Math.abs(x - 128))) / 128; m.max = Math.max(m.max, n); m.vues++; barre.firstElementChild.style.width = Math.min(100, n * 160) + '%'; }
+      requestAnimationFrame(voir);
+    }; voir();
+  } catch {}
 }
 async function micro(cle, bouton) {
   if (magneto?.rec) { magneto.garder = true; return magneto.rec.stop(); }
   if (magneto) return;
-  const m = magneto = { garder: false };
+  const m = magneto = { garder: false }; direMicro('Si le navigateur le demande, autorise le micro.');
   try {
     const flux = await navigator.mediaDevices.getUserMedia({ audio: true });
     if (magneto !== m || !feuille.open) { flux.getTracks().forEach(t => t.stop()); if (magneto === m) magneto = null; return; }
@@ -285,10 +306,10 @@ async function micro(cle, bouton) {
     const type = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(t => MediaRecorder.isTypeSupported(t)), morceaux = [];
     m.rec = new MediaRecorder(flux, type ? { mimeType: type } : undefined);
     m.rec.ondataavailable = e => e.data.size && morceaux.push(e.data);
-    m.rec.onstop = () => { flux.getTracks().forEach(t => t.stop()); clearTimeout(m.t); if (magneto === m) magneto = null; if (m.garder) garderVoix(cle, new Blob(morceaux, { type: m.rec.mimeType || type })); };
-    m.rec.start(); m.t = setTimeout(() => { m.garder = true; if (m.rec.state === 'recording') m.rec.stop(); }, 20000);
+    m.rec.onstop = () => { flux.getTracks().forEach(t => t.stop()); clearTimeout(m.t); if (m.ctx && m.ctx.state !== 'closed') m.ctx.close(); if (magneto === m) magneto = null; if (m.garder) garderVoix(cle, new Blob(morceaux, { type: m.rec.mimeType || type })).then(() => { if (m.vues > 20 && m.max < .02) direMicro('Je n’ai entendu presque aucun son. Écoute le résultat ; s’il est vide, vérifie quel micro est choisi, puis réenregistre.'); }); };
+    m.rec.start(); suivreNiveau(m); direMicro('J’enregistre. Parle, puis touche « Arrêter et garder ».'); m.t = setTimeout(() => { m.garder = true; if (m.rec.state === 'recording') m.rec.stop(); }, 20000);
     bouton.classList.add('actif'); $('span', bouton).textContent = 'Arrêter et garder';
-  } catch (e) { if (magneto === m) magneto = null; annoncer(e.name === 'NotAllowedError' ? 'Micro refusé. Autorise-le dans les réglages du navigateur, ou ajoute un fichier.' : 'Micro indisponible. Ajoute plutôt un fichier audio.'); }
+  } catch (e) { if (magneto === m) magneto = null; m.flux?.getTracks().forEach(t => t.stop()); direMicro(PANNES[e.name] || `Le micro n’a pas pu démarrer (${e.name}). Ajoute plutôt un fichier audio.`); }
 }
 
 /* ---------- Réglages et sauvegarde ---------- */
